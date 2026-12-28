@@ -1,113 +1,173 @@
-name: Build boot-gki (avbtool)
+name: Build boot (avbtool) — Y700 HyperOS 4.0.4.0
 
 on:
   workflow_dispatch:
     inputs:
       kernel_url:
-        description: 'kernel Image URL (public)'
-        required: false
+        description: '内核 Image 下载 URL'
+        required: true
         default: 'https://github.com/qingjiu1337/Build_Lenovo_sm8750-y700-4/releases/download/KSU35304-6.6.118-24/Image-6.6.118-KSU35304'
       kernel_sha256:
-        description: 'expected kernel sha256'
+        description: '内核 sha256（留空则自动计算并打印）'
         required: false
         default: '167cbff7abf64eda86e4f7d19c0a100abcb9991016eb619d3709d2799d0054d4'
-      salt_hex:
-        description: 'AVB salt (hex, 32 bytes)'
+      require_version:
+        description: '内核必须含的版本串（不一致直接失败）'
         required: false
-        default: '9fe4df8bcf60c6cc8b644594fd366a1cd96fe802f26d83e3ea62cf2a6d54faca'
-      rollback_index:
-        description: 'rollback index'
-        required: false
-        default: '1769904000'
+        default: '6.6.118-android15-8-g350f378eb496-ab14943902-4k'
+      tag:
+        description: '产物版本标签（用于文件名）'
+        required: true
+        default: 'v1'
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+      - name: Show inputs
+        run: |
+          echo "kernel_url=${{ inputs.kernel_url }}"
+          echo "require_version=${{ inputs.require_version }}"
+          echo "tag=${{ inputs.tag }}"
+
+      - name: Install tools (avbtool)
+        run: |
+          set -euxo pipefail
+          for u in \
+            "https://android.googlesource.com/platform/external/avbtool/+/refs/heads/main/avbtool.py?format=TEXT" \
+            "https://android.googlesource.com/platform/external/avbtool/+/refs/heads/android14-release/avbtool.py?format=TEXT" ; do
+            if curl -fsSL --retry 4 -o avbtool.b64 "$u"; then
+              base64 -d avbtool.b64 > avbtool.py && rm -f avbtool.b64 && break
+            fi
+          done
+          test -s avbtool.py || { echo "avbtool fetch failed"; exit 1; }
+          python3 avbtool.py version
 
       - name: Fetch kernel Image
         run: |
           set -euxo pipefail
-          curl -L --retry 8 --retry-delay 3 -o Image \
-            "${{ github.event.inputs.kernel_url }}"
+          curl -fL --retry 8 --retry-delay 3 -o Image "${{ inputs.kernel_url }}"
           ls -l Image
-          echo "${{ github.event.inputs.kernel_sha256 }}  Image" | sha256sum -c -
-
-      - name: Write testkey
-        run: |
-          echo "${{ secrets.TESTKEY_PEM_B64 }}" | base64 -d > testkey.pem
-          head -1 testkey.pem
-
-      - name: Install avbtool
-        run: |
-          set -euxo pipefail
-          pip install --quiet avbtool || true
-          if ! command -v avbtool >/dev/null 2>&1; then
-            git clone --depth 1 https://android.googlesource.com/platform/external/avbtool /tmp/avbtool
-            echo 'PYTHONPATH=/tmp/avbtool' >> $GITHUB_ENV
-            echo 'PATH=/tmp/avbtool:$PATH' >> $GITHUB_ENV
+          echo "sha256: $(sha256sum Image | cut -d' ' -f1)"
+          if [ -n "${{ inputs.kernel_sha256 }}" ]; then
+            echo "${{ inputs.kernel_sha256 }}  Image" | sha256sum -c -
           fi
-          avbtool version || python3 -c "import avbtool; print(avbtool.__file__)"
 
-      - name: Build boot.img with avbtool
+      - name: Check kernel version string
         run: |
           set -euxo pipefail
-          cat > build.py <<'PY'
-          import struct, sys
-
-          PAGE = 4096
-          PART = 100663296
-          ksz = __import__('os').path.getsize('Image')
-          hdr = bytearray(PAGE)
-          hdr[0:8] = b'ANDROID!'
-          struct.pack_into('<IIII', hdr, 8, ksz, 0, 0, 1584)
-          struct.pack_into('<I', hdr, 40, 4)   # header_version 4
-          out = open('boot-unsigned.img', 'wb')
-          out.write(hdr)
-          out.write(open('Image', 'rb').read())
-          # pad to 64-byte alignment
-          cur = out.tell()
-          pad = (-cur) % 64
-          out.write(b'\x00' * pad)
-          out.close()
-          print('image bytes:', cur + pad)
+          VER=$(python3 - <<'PY'
+          import re
+          d=open('Image','rb').read()
+          m=re.search(rb'Linux version ([^\x00 ]+)', d)
+          print(m.group(1).decode() if m else 'NOT_FOUND')
           PY
-          python3 build.py
+          )
+          echo "kernel version: $VER"
+          want="${{ inputs.require_version }}"
+          if [ -n "$want" ]; then
+            case "$VER" in
+              *"$want"*) echo "version string OK" ;;
+              *) echo "::error::内核版本串不匹配: 得到 $VER 期望含 $want"; exit 1 ;;
+            esac
+          fi
 
-          avbtool add_hash_footer \
-            --image boot-unsigned.img \
+      - name: Build boot header + kernel (page aligned)
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import struct
+          PAGE=4096; HEADER=1584
+          k=open('Image','rb').read()
+          assert k[:2]==b'MZ', 'kernel 缺 MZ 头'
+          assert k[56:60]==b'ARMd', 'kernel 缺 ARM64 magic'
+          hdr=bytearray(PAGE)
+          hdr[0:8]=b'ANDROID!'
+          struct.pack_into('<IIII', hdr, 8, len(k), 0, 0, HEADER)
+          struct.pack_into('<I', hdr, 40, 4)
+          out=open('boot-raw.img','wb')
+          out.write(hdr); out.write(k)
+          cur=out.tell(); out.write(b'\x00'*((-cur)%64)); out.close()
+          print('boot-raw.img', cur, '(64-aligned:', cur%64==0, ')')
+          PY
+          ls -l boot-raw.img
+
+      - name: AVB sign with avbtool
+        run: |
+          set -euxo pipefail
+          python3 avbtool.py add_hash_footer \
+            --image boot-raw.img \
             --partition_name boot \
             --partition_size 100663296 \
             --algorithm SHA256_RSA4096 \
             --key testkey.pem \
-            --salt "${{ github.event.inputs.salt_hex }}" \
-            --rollback_index "${{ github.event.inputs.rollback_index }}" \
+            --salt 9fe4df8bcf60c6cc8b644594fd366a1cd96fe802f26d83e3ea62cf2a6d54faca \
+            --rollback_index 1769904000 \
             --prop com.android.build.boot.os_version:15 \
-            --prop "com.android.build.boot.fingerprint:Xiaomi/piano/piano:15/AQ3A.250226.002/OS3.0.307.0.WPYCNM:user/release-keys" \
+            --prop com.android.build.boot.fingerprint:Xiaomi/piano/piano:15/AQ3A.250226.002/OS3.0.307.0.WPYCNM:user/release-keys \
+            --prop com.android.build.boot.security_patch:2026-02-01 \
+            --output_vbmeta_image vbmeta.img \
+            --do_not_append_vbmeta_image || true
+
+          # 上面单独输出 vbmeta 试跑一次；再正常 add_hash_footer 生成成品
+          cp boot-raw.img boot.img
+          python3 avbtool.py add_hash_footer \
+            --image boot.img \
+            --partition_name boot \
+            --partition_size 100663296 \
+            --algorithm SHA256_RSA4096 \
+            --key testkey.pem \
+            --salt 9fe4df8bcf60c6cc8b644594fd366a1cd96fe802f26d83e3ea62cf2a6d54faca \
+            --rollback_index 1769904000 \
+            --prop com.android.build.boot.os_version:15 \
+            --prop com.android.build.boot.fingerprint:Xiaomi/piano/piano:15/AQ3A.250226.002/OS3.0.307.0.WPYCNM:user/release-keys \
             --prop com.android.build.boot.security_patch:2026-02-01
+          ls -l boot.img
 
-          ls -l boot-unsigned.img
-          echo "--- verify_image ---"
-          avbtool verify_image --image boot-unsigned.img --key testkey.pem || true
-
-      - name: Verify with avbtool
+      - name: Verify (avbtool)
         run: |
           set -euxo pipefail
-          avbtool info_image --image boot-unsigned.img | tee info.txt
-          avbtool verify_image --image boot-unsigned.img --key testkey.pem | tee verify.txt
+          python3 avbtool.py verify_image --image boot.img --key testkey.pem | tee verify.txt
+          python3 avbtool.py info_image --image boot.img | tee info.txt
+
+      - name: Verify (independent python checks)
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY' | tee checks.txt
+          import struct,hashlib
+          d=open('boot.img','rb').read()
+          src=open('Image','rb').read()
+          ks=struct.unpack_from('<I',d,8)[0]
+          print('partition size',len(d),len(d)==100663296)
+          print('kernel_size',ks)
+          print('kernel@4096 == Image:', d[4096:4096+ks]==src)
+          print('MZ@4096:', d[4096:4098]==b'MZ', ' ARMd@+56:', d[4096+56:4096+60]==b'ARMd')
+          print('1584..4096 all zero:', all(b==0 for b in d[1584:4096]))
+          orig,voff,vsz=struct.unpack_from('>QQQ',d,len(d)-52)
+          print('footer orig/voff/vsz:',orig,voff,vsz)
+          print('vbmeta@',voff, d[voff:voff+4]==b'AVB0')
+          vb=d[voff:voff+vsz]
+          auth,aux=struct.unpack_from('>QQ',vb,12)
+          base=256+auth
+          h=hashlib.sha256(vb[:256]+vb[base:base+aux]).digest()
+          hf=vb[256:288]
+          print('vbmeta header hash == sha256(header+aux):', hf==h)
+          print('header hash hex:', hf.hex())
+          print('file sha256:', hashlib.sha256(d).hexdigest())
+          PY
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: boot-gki-avbtool
+          name: boot-${{ inputs.tag }}
           path: |
-            boot-unsigned.img
-            info.txt
+            boot.img
+            vbmeta.img
             verify.txt
+            info.txt
+            checks.txt
