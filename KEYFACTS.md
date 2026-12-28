@@ -153,3 +153,46 @@ HIDE_KSU_SUSFS_SYMBOLS / SPOOF_CMDLINE_OR_BOOTCONFIG / OPEN_REDIRECT / SUS_MAP /
 - APK 里**没有**“kernel too old / 请升级内核”这类硬拒绝字符串，内核侧又开了 MULTI_MANAGER_SUPPORT，
   → 管理器可以正常识别并工作。
 - 内核二进制里检不到 `35304` 字串（编译期宏，不进字符串表）是正常的，**不是缺陷**。
+
+## 十一、原版参照物 original-boot.img（2026-12-29 收到）
+
+移植包 `images/boot.img` 原件，已存设备 `/sdcard/Y700-HyperOS4040/original-boot.img`。
+
+| 项 | 值 |
+|---|---|
+| 大小 | 100,663,296 |
+| sha256 | `90753e562e8846661e80ecb91f822fb48440a0a72c7d584b2449b68487216657` |
+| kernel_size | 36,731,392（无 KSU，原厂内核）|
+| original_image_size | 36,753,408 |
+| salt | `7b9f89ccfbc6e6738fa4d4b1e6f8fcd1fde95be093f42270e084e513a0d9d85b` |
+| digest | `cb85f9cf4b33b54d8284729122be2aaa8d1a137cd5633d90ad67434187cb462c` |
+| rollback_index | 1769904000 |
+| props | os_version=15 / security_patch=2026-02-01 / fingerprint=`…OS3.0.307.0.WPYCNXM:…`（75 字节）|
+| 公钥 sha1 | `2597c218aae470a130f61162feaae70afd97f011` |
+
+### 与原版逐字段对比的结论
+
+- **header 0..4096 只差 2 字节**（kernel_size 字段），其余 4094 字节完全相同
+- 描述符结构完全一致（1 hash + 3 prop，共 504 字节）
+- 三个 prop、rollback_index、flags、rbil、auth/aux、算法、release string、公钥：全部相同
+- **salt 不同**（原版 `7b9f89cc…` vs 我们 `9fe4df8b…`）—— salt 与 digest 配对即可，不要求与原版相同，不影响验签/开机
+
+### 原版独有的额外结构（我们没带，也不需要）
+
+原版内共 3 个 `AVB0`：
+
+| 偏移 | 名称 | 说明 |
+|---|---|---|
+| 36737024 | boot | GKI boot signature，覆盖 0..36737024 |
+| 36739264 | generic_kernel | GKI boot signature，覆盖内核 0..36731392 |
+| 36753408 | 主 vbmeta | bootloader 真正校验的那个 |
+
+额外两个用另一把公钥 `b42c87bedcf600d7bebe3dbade2444e9724c3159`（salt 固定 `d00df00d`），
+**不在 AVB 链里**，是给 Android 用户态做“内核是否被改”校验用的，bootloader 不看。
+
+**不需要补**的证据：qingjiu1337 同内核成品 `boot-6.6.118-KSU35304-signed.img`（同款 Image 构建）
+在 37007360 处只有 **1 个 AVB0**，我们与它一致。
+
+### 回退（关键）
+
+9008 刷 `original-boot.img` 到 `boot_a`，不清数据。
