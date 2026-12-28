@@ -123,3 +123,33 @@ python3 -c "import hashlib;print(hashlib.sha256(open('/sdcard/Y700-HyperOS4040/b
 - SUSFS 在 Android 17 上的实际表现。
 
 **回退方案**：9008 刷回移植包 `images/boot.img` 到 `boot_a`，不清数据，不会变砖（四代无防回滚熔断）。
+
+## 十、SUSFS 版本与模块适配（2026-12-29 核对）
+
+| 项 | 值 |
+|---|---|
+| 内核内 SUSFS 版本 | **v2.4.0**（字符串 `susfs is initialized! version: v2.4.0`）|
+| 内核内 KSU | KernelSU 系，含 `CONFIG_KSU_MULTI_MANAGER_SUPPORT=y` |
+| 模块 | `ksu_module_susfs.zip` v1.5.2-CI-a7d3552 (versionCode 105002028) |
+| 模块对内核要求 | v2.0.0+ → **满足**（模块所有 `-ge 2` 分支都适用）|
+
+### 内核有 / 没有的 SUSFS 子功能
+
+有（全部 =y）：SUS_PATH / SUS_MOUNT / SUS_KSTAT / SPOOF_UNAME / ENABLE_LOG /
+HIDE_KSU_SUSFS_SYMBOLS / SPOOF_CMDLINE_OR_BOOTCONFIG / OPEN_REDIRECT / SUS_MAP / PRIORITY_UID_FILTER
+
+**内核没有**（这些功能不可用，但不影响开机）：
+- `CONFIG_KSU_SUSFS_TRY_UMOUNT` — 模块会 `grep -q` 不存在 → 走降级分支。属正常，不影响。
+- `CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT` — 同上。
+- `CONFIG_KSU_SUSFS_SUS_SU` — 模块会把它置 `sus_su=-1`（禁用 sus_su），正常。
+
+> **结论**：三项缺失不影响开机，也不影响核心隐藏功能（SUS_PATH / SUS_MOUNT / SUS_MAP /
+> OPEN_REDIRECT / SPOOF_UNAME 等全部存在）。模块会自己降级，不会报错卡住。
+
+### 管理器（APK）适配
+
+- APK：`BakaSU_v1.0.0_35353.apk`，包名 `com.resukisu.resukisu`
+- 内核内 KSU 版本：35304（取自内核名 `KSU35304-6.6.118-24`）；APK 35353 比它新 49
+- APK 里**没有**“kernel too old / 请升级内核”这类硬拒绝字符串，内核侧又开了 MULTI_MANAGER_SUPPORT，
+  → 管理器可以正常识别并工作。
+- 内核二进制里检不到 `35304` 字串（编译期宏，不进字符串表）是正常的，**不是缺陷**。
