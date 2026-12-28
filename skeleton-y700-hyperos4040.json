@@ -1,0 +1,60 @@
+{
+  "_说明": "Y700 四代 (TB322FC) HyperOS 4.0.4.0 boot 镜像骨架参数（从已验证的 boot-fixed.img 反向提取，与原厂 boot.img 一致）。改内核时只需换 kernel，这些不用动。",
+  "device": "TB322FC (elden / SM8750P)",
+  "os": "HyperOS 4.0.4.0 (GUF296, Android 17)",
+  "kernel_version_required": "6.6.118-android15-8-g350f378eb496-ab14943902-4k",
+  "partition": {
+    "name": "boot",
+    "size": 100663296,
+    "header_version": 4,
+    "header_size": 1584,
+    "ramdisk_size": 0,
+    "cmdline": "",
+    "os_version": 0
+  },
+  "avb": {
+    "algorithm": "SHA256_RSA4096",
+    "rollback_index": 1769904000,
+    "salt": "9fe4df8bcf60c6cc8b644594fd366a1cd96fe802f26d83e3ea62cf2a6d54faca",
+    "pubkey_sha1": "2597c218aae470a130f61162feaae70afd97f011",
+    "key": "AOSP testkey (testkey_rsa4096.pem)",
+    "props": {
+      "com.android.build.boot.os_version": "15",
+      "com.android.build.boot.fingerprint": "Xiaomi/piano/piano:15/AQ3A.250226.002/OS3.0.307.0.WPYCNXM:user/release-keys",
+      "com.android.build.boot.security_patch": "2026-02-01"
+    }
+  },
+  "layout": {
+    "note": "header 占 0..4095（1584 有效 + 全零补齐到页对齐），内核严格从 4096 开始",
+    "kernel_offset": 4096,
+    "kernel_image_size": 37001728,
+    "original_image_size": 37005824,
+    "vbmeta_offset": 37005824,
+    "vbmeta_size": 2368,
+    "footer_last_64_bytes": true
+  },
+  "kernel_config_required": [
+    "CONFIG_KSU=y",
+    "CONFIG_KSU_SUSFS=y",
+    "CONFIG_KSU_MULTI_MANAGER_SUPPORT=y",
+    "CONFIG_KSU_SUSFS_SUS_PATH=y",
+    "CONFIG_KSU_SUSFS_SUS_MOUNT=y",
+    "CONFIG_KSU_SUSFS_SUS_KSTAT=y",
+    "CONFIG_KSU_SUSFS_SPOOF_UNAME=y",
+    "CONFIG_KSU_SUSFS_ENABLE_LOG=y",
+    "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y",
+    "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y",
+    "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y",
+    "CONFIG_KSU_SUSFS_SUS_MAP=y",
+    "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y"
+  ],
+  "verification_required": [
+    "内核区与输入 Image 逐字节一致（sha256 相等）",
+    "hash descriptor 的 digest == sha256(salt + image[0:orig_size])",
+    "vbmeta header 的 hash 字段 == sha256(header256 + aux_block)",
+    "RSA-4096 签名用 testkey 公钥验证通过",
+    "kernel@4096 处 MZ 头 + 第 56 字节 ARMd magic 存在",
+    "header 1584..4096 全零",
+    "vbmeta 之后到 AVB footer 之前全零"
+  ]
+}
