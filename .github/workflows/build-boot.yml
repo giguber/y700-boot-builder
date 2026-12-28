@@ -35,18 +35,17 @@ jobs:
           echo "require_version=${{ inputs.require_version }}"
           echo "tag=${{ inputs.tag }}"
 
-      - name: Install tools (avbtool)
+      - name: Install tools (avbtool + mkbootimg)
         run: |
           set -euxo pipefail
-          for u in \
-            "https://android.googlesource.com/platform/external/avbtool/+/refs/heads/main/avbtool.py?format=TEXT" \
-            "https://android.googlesource.com/platform/external/avbtool/+/refs/heads/android14-release/avbtool.py?format=TEXT" ; do
-            if curl -fsSL --retry 4 -o avbtool.b64 "$u"; then
-              base64 -d avbtool.b64 > avbtool.py && rm -f avbtool.b64 && break
-            fi
-          done
-          test -s avbtool.py || { echo "avbtool fetch failed"; exit 1; }
+          git clone --depth 1 https://android.googlesource.com/kernel/prebuilts/build-tools -b main kernel-build-tools || \
+            git clone --depth 1 https://android.googlesource.com/kernel/prebuilts/build-tools kernel-build-tools
+          ls kernel-build-tools/linux-x86/bin/ | head
+          cp kernel-build-tools/linux-x86/bin/avbtool ./avbtool.py
+          chmod +x avbtool.py || true
           python3 avbtool.py version
+          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg --depth 1 mkbootimg || true
+          ls mkbootimg || true
 
       - name: Fetch kernel Image
         run: |
