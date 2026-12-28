@@ -1,5 +1,11 @@
 name: Build boot (avbtool) — Y700 HyperOS 4.0.4.0
 
+# =============================================================================
+#  日号改之前先读 README.md 和 PITFALLS.md。
+#  最痛的一条：PROP_FINGERPRINT 必须含 WPYCNXM（CNXM 四个字母），
+#  2026-12-28 曾写成 WPYCNM（少一个 X），产出一个能开机但标签错的镜像。
+# =============================================================================
+
 on:
   workflow_dispatch:
     inputs:
@@ -18,10 +24,19 @@ on:
       tag:
         description: '产物版本标签（用于文件名）'
         required: true
-        default: 'v1'
+        default: 'v4'
 
 permissions:
   contents: read
+
+env:
+  # ---- 骨架参数：来自移植包原版 images/boot.img，一个字符都不能改 ----
+  PARTITION_SIZE: '100663296'
+  ROLLBACK_INDEX: '1769904000'
+  AVB_SALT: '9fe4df8bcf60c6cc8b644594fd366a1cd96fe802f26d83e3ea62cf2a6d54faca'
+  PROP_OS_VERSION: '15'
+  PROP_FINGERPRINT: 'Xiaomi/piano/piano:15/AQ3A.250226.002/OS3.0.307.0.WPYCNXM:user/release-keys'
+  PROP_SECURITY_PATCH: '2026-02-01'
 
 jobs:
   build:
@@ -35,18 +50,14 @@ jobs:
           echo "require_version=${{ inputs.require_version }}"
           echo "tag=${{ inputs.tag }}"
 
-      - name: Install tools (avbtool + mkbootimg)
+      - name: Install avbtool
         run: |
           set -euxo pipefail
           git clone --depth 1 https://android.googlesource.com/kernel/prebuilts/build-tools -b main kernel-build-tools || \
             git clone --depth 1 https://android.googlesource.com/kernel/prebuilts/build-tools kernel-build-tools
-          ls kernel-build-tools/linux-x86/bin/ | head
           cp kernel-build-tools/linux-x86/bin/avbtool ./avbtool
           chmod +x ./avbtool
-          ./avbtool version 2>&1 | head -3 || true
-          printf 'AVBTOOL_BIN=%s\n' "$PWD/avbtool" >> $GITHUB_ENV
-          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg mkbootimg || true
-          ls mkbootimg || true
+          ./avbtool version
 
       - name: Fetch kernel Image
         run: |
@@ -90,43 +101,26 @@ jobs:
           hdr[0:8]=b'ANDROID!'
           struct.pack_into('<IIII', hdr, 8, len(k), 0, 0, HEADER)
           struct.pack_into('<I', hdr, 40, 4)
-          out=open('boot-raw.img','wb')
+          out=open('boot.img','wb')
           out.write(hdr); out.write(k)
           cur=out.tell(); out.write(b'\x00'*((-cur)%64)); out.close()
-          print('boot-raw.img', cur, '(64-aligned:', cur%64==0, ')')
+          print('unsigned boot.img', cur)
           PY
-          ls -l boot-raw.img
 
       - name: AVB sign with avbtool
         run: |
           set -euxo pipefail
           ./avbtool add_hash_footer \
-            --image boot-raw.img \
-            --partition_name boot \
-            --partition_size 100663296 \
-            --algorithm SHA256_RSA4096 \
-            --key testkey.pem \
-            --salt 9fe4df8bcf60c6cc8b644594fd366a1cd96fe802f26d83e3ea62cf2a6d54faca \
-            --rollback_index 1769904000 \
-            --prop com.android.build.boot.os_version:15 \
-            --prop com.android.build.boot.fingerprint:Xiaomi/piano/piano:15/AQ3A.250226.002/OS3.0.307.0.WPYCNM:user/release-keys \
-            --prop com.android.build.boot.security_patch:2026-02-01 \
-            --output_vbmeta_image vbmeta.img \
-            --do_not_append_vbmeta_image || true
-
-          # 上面单独输出 vbmeta 试跑一次；再正常 add_hash_footer 生成成品
-          cp boot-raw.img boot.img
-          ./avbtool add_hash_footer \
             --image boot.img \
             --partition_name boot \
-            --partition_size 100663296 \
+            --partition_size "$PARTITION_SIZE" \
             --algorithm SHA256_RSA4096 \
             --key testkey.pem \
-            --salt 9fe4df8bcf60c6cc8b644594fd366a1cd96fe802f26d83e3ea62cf2a6d54faca \
-            --rollback_index 1769904000 \
-            --prop com.android.build.boot.os_version:15 \
-            --prop com.android.build.boot.fingerprint:Xiaomi/piano/piano:15/AQ3A.250226.002/OS3.0.307.0.WPYCNM:user/release-keys \
-            --prop com.android.build.boot.security_patch:2026-02-01
+            --salt "$AVB_SALT" \
+            --rollback_index "$ROLLBACK_INDEX" \
+            --prop "com.android.build.boot.os_version:$PROP_OS_VERSION" \
+            --prop "com.android.build.boot.fingerprint:$PROP_FINGERPRINT" \
+            --prop "com.android.build.boot.security_patch:$PROP_SECURITY_PATCH"
           ls -l boot.img
 
       - name: Verify (avbtool)
@@ -139,25 +133,57 @@ jobs:
         run: |
           set -euxo pipefail
           python3 - <<'PY' | tee checks.txt
-          import struct,hashlib
+          import struct,hashlib,os
           d=open('boot.img','rb').read()
           src=open('Image','rb').read()
           ks=struct.unpack_from('<I',d,8)[0]
-          print('partition size',len(d),len(d)==100663296)
-          print('kernel_size',ks)
-          print('kernel@4096 == Image:', d[4096:4096+ks]==src)
-          print('MZ@4096:', d[4096:4098]==b'MZ', ' ARMd@+56:', d[4096+56:4096+60]==b'ARMd')
-          print('1584..4096 all zero:', all(b==0 for b in d[1584:4096]))
+          assert len(d)==int(os.environ['PARTITION_SIZE']), len(d)
+          assert ks==len(src), (ks,len(src))
+          assert d[4096:4096+ks]==src, 'kernel@4096 != input Image'
+          assert d[:8]==b'ANDROID!'
+          assert struct.unpack_from('<I',d,40)[0]==4
+          assert struct.unpack_from('<I',d,20)[0]==1584
+          assert d[4096:4098]==b'MZ' and d[4096+56:4096+60]==b'ARMd'
+          assert all(b==0 for b in d[1584:4096]), 'header padding not zero'
           orig,voff,vsz=struct.unpack_from('>QQQ',d,len(d)-52)
-          print('footer orig/voff/vsz:',orig,voff,vsz)
-          print('vbmeta@',voff, d[voff:voff+4]==b'AVB0')
+          assert d[-64:-60]==b'AVBf'
+          assert orig==4096+ks, (orig,4096+ks)
           vb=d[voff:voff+vsz]
+          assert vb[:4]==b'AVB0'
           auth,aux=struct.unpack_from('>QQ',vb,12)
+          assert 256+auth+aux==vsz
+          assert hashlib.sha256(vb[:256]+vb[256+auth:256+auth+aux]).digest()==vb[256:288], 'vbmeta header hash'
+          assert struct.unpack_from('>Q',vb,112)[0]==int(os.environ['ROLLBACK_INDEX'])
           base=256+auth
-          h=hashlib.sha256(vb[:256]+vb[base:base+aux]).digest()
-          hf=vb[256:288]
-          print('vbmeta header hash == sha256(header+aux):', hf==h)
-          print('header hash hex:', hf.hex())
+          do,ds=struct.unpack_from('>QQ',vb,96)
+          off=base+do; end=off+ds
+          props={}; hash_seen=False
+          while off<end:
+              tag,nb=struct.unpack_from('>QQ',vb,off)
+              body=off+16
+              if tag==2:
+                  isz=struct.unpack_from('>Q',vb,body)[0]
+                  pn,sl,dl,fl=struct.unpack_from('>IIII',vb,body+40)
+                  p=body+40+16+60
+                  part=vb[p:p+pn]; p+=pn
+                  salt=vb[p:p+sl]; p+=sl
+                  dig=vb[p:p+dl]
+                  assert part==b'boot', part
+                  assert isz==orig, (isz,orig)
+                  assert hashlib.sha256(salt+d[:isz]).digest()==dig, 'partition digest'
+                  hash_seen=True
+              elif tag==0:
+                  kl,vl=struct.unpack_from('>QQ',vb,body)
+                  k=vb[body+16:body+16+kl].decode()
+                  v=vb[body+16+kl+1:body+16+kl+1+vl].decode()
+                  props[k]=v
+              off=body+nb
+          assert hash_seen
+          EXP={'com.android.build.boot.os_version':os.environ['PROP_OS_VERSION'],
+               'com.android.build.boot.fingerprint':os.environ['PROP_FINGERPRINT'],
+               'com.android.build.boot.security_patch':os.environ['PROP_SECURITY_PATCH']}
+          assert props==EXP, ('PROP MISMATCH', props, EXP)
+          print('PROPS OK:', props)
           print('file sha256:', hashlib.sha256(d).hexdigest())
           PY
 
@@ -167,7 +193,6 @@ jobs:
           name: boot-${{ inputs.tag }}
           path: |
             boot.img
-            vbmeta.img
             verify.txt
             info.txt
             checks.txt
